@@ -1,0 +1,54 @@
+# The telemetry contract is a proto only: nasam-tracking and nasam-v2-api
+# generate their code from it, and their pipelines scan their images. This
+# checks the repo itself, on every pull request, on main and weekly. There is
+# no lockfile or Dockerfile, so no dependency scan. ci.yml (buf build, lint,
+# format, breaking changes) stays as it is. GitHub-hosted runners only, no
+# secrets; the repo is public, so these minutes cost nothing.
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 6" # Saturday 03:00 UTC, 06:00 in Riyadh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  security:
+    name: security (secrets, workflows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # A pull request: its own commits. Otherwise the whole history: the
+      # repo is public, so a committed secret is readable by anyone.
+      - name: Secrets committed to git (gitleaks)
+        if: ${{ !cancelled() }}
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
+        run: >-
+          docker run --rm -v "$PWD:/repo"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --no-banner ${RANGE:+--log-opts="$RANGE"}
+
+      # The workflows are the only code here. Fails on ERROR findings;
+      # warnings are listed in the log.
+      - name: Workflows (Semgrep)
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+            semgrep scan --metrics=off --config p/github-actions --json-output=semgrep.json
+          errors=$(jq '[.results[] | select(.extra.severity == "ERROR")] | length' semgrep.json)
+          echo "Semgrep: $errors ERROR finding(s)"
+          [ "$errors" -eq 0 ]
