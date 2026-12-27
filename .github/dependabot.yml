@@ -1,0 +1,15 @@
+# The repo has no package dependencies, only the actions its workflows use:
+# one grouped weekly PR into dev when they move.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: sunday
+      time: "06:00"
+      timezone: Asia/Riyadh
+    groups:
+      actions:
+        patterns: ["*"]
